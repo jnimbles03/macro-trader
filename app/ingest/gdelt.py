@@ -14,6 +14,7 @@ import httpx
 
 from app.config import get_settings
 from app.models.headline import CredibilityTier
+from app.models.source_tier import tier_for_host, tier_for_url
 from app.storage.repository import upsert_headlines
 
 log = logging.getLogger(__name__)
@@ -104,7 +105,7 @@ def _fetch_window(*, timespan_hours: int | None = None,
         try:
             ts = datetime.strptime(art["seendate"], "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
             domain = art.get("domain", "")
-            tier = _tier_from_domain(domain)
+            tier = _tier_for_article(domain, art["url"])
             out.append({
                 "title": art.get("title", "")[:600],
                 "source": domain or "GDELT",
@@ -118,15 +119,11 @@ def _fetch_window(*, timespan_hours: int | None = None,
     return out
 
 
-_TIER_1_DOMAINS = {"reuters.com", "apnews.com"}
-_TIER_2_DOMAINS = {"ft.com", "wsj.com", "bloomberg.com", "nikkei.com", "politico.com",
-                   "economist.com"}
-
-
-def _tier_from_domain(domain: str) -> CredibilityTier:
-    d = (domain or "").lower()
-    if any(d.endswith(t) for t in _TIER_1_DOMAINS):
-        return CredibilityTier.TIER_1
-    if any(d.endswith(t) for t in _TIER_2_DOMAINS):
-        return CredibilityTier.TIER_2
+def _tier_for_article(domain: str, url: str) -> CredibilityTier:
+    # GDELT's `domain:` operator is a suffix match, so results include hosts
+    # that merely end with a listed name. Tier follows the allowlisted domain
+    # of the article URL, and the displayed `domain` must agree with it.
+    tier = tier_for_url(url)
+    if tier is not None and tier_for_host(domain) == tier:
+        return tier
     return CredibilityTier.TIER_3
