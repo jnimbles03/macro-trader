@@ -77,6 +77,12 @@ def _check_legs_no_naked_short(legs: list[TradeLeg]) -> None:
         if not same_type_longs:
             raise RiskRejection(NoTradeReason.NAKED_SHORT_REJECTED,
                                 f"short {s.option_type.value} has no offsetting long protection")
+    for ot in {leg.option_type for leg in sells}:
+        short_qty = sum(leg.quantity for leg in sells if leg.option_type == ot)
+        long_qty = sum(leg.quantity for leg in buys if leg.option_type == ot)
+        if short_qty > long_qty:
+            raise RiskRejection(NoTradeReason.NAKED_SHORT_REJECTED,
+                                f"short {ot.value} quantity {short_qty} exceeds long {long_qty}")
 
 
 def _check_0dte(expiration: date) -> None:
@@ -129,7 +135,7 @@ def validate_trade(trade: TradeIdea, chain: OptionChain | None) -> TradeIdea:
             raise RiskRejection(NoTradeReason.NAKED_SHORT_REJECTED,
                                 "YOLO must be a single long option")
         # bound premium
-        premium_dollars = trade.legs[0].premium * chain.multiplier
+        premium_dollars = trade.legs[0].premium * trade.legs[0].quantity * chain.multiplier
         if premium_dollars > s.yolo_max_premium_dollars + 1e-6:
             raise RiskRejection(NoTradeReason.NO_CLEAN_EXPRESSION,
                                 f"YOLO premium ${premium_dollars:.2f} > cap ${s.yolo_max_premium_dollars:.2f}")
