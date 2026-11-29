@@ -33,6 +33,9 @@ This build wires up:
 
 Opus's verdict is one of `accept`, `revise`, or `reject` per trade slot.
 A `reject` flips the slot to NO TRADE with the validator's reason printed.
+If `ANTHROPIC_API_KEY` is empty (and `MOCK_DATA` is off), the validator does
+not run: each trade is marked `validator_status: not_reviewed` with no verdict,
+and the brief prints **NOT REVIEWED** instead of a decision.
 
 ## Quick start
 

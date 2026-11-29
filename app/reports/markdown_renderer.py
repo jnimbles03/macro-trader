@@ -28,11 +28,16 @@ def _fmt_trade(trade: TradeIdea, slot: str) -> str:
     if trade.kind == TradeKind.YOLO_LONG and trade.why_probably_dumb:
         yolo_dumb = f"\n**Why this is probably dumb:** {trade.why_probably_dumb}"
 
-    validator_block = ""
-    if trade.validator_verdict is not None:
-        v = trade.validator_verdict
+    if trade.validator_status == "not_reviewed" or trade.validator_verdict is None:
         validator_block = (
-            f"\n**Opus validator:** {v.decision.upper()} (confidence {v.confidence:.2f})\n"
+            "\n**Validator:** NOT REVIEWED — the validator did not run, so there was no "
+            "second-model review of the news, payoff, or structure.\n"
+        )
+    else:
+        v = trade.validator_verdict
+        label = "Opus validator (mock)" if trade.validator_status == "mock" else "Opus validator"
+        validator_block = (
+            f"\n**{label}:** {v.decision.upper()} (confidence {v.confidence:.2f})\n"
             f"  - News: {v.news_check}\n"
             f"  - Trade theory: {v.trade_theory_check}\n"
             f"  - Risk/reward: {v.risk_reward_check}\n"

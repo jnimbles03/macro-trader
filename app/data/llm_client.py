@@ -98,14 +98,21 @@ class _RetryableError(Exception):
 # ---------------------------------------------------------------------------
 # Opus validator (Anthropic SDK)
 # ---------------------------------------------------------------------------
+class ValidatorUnavailable(RuntimeError):
+    """The validator could not be called, so no review exists."""
+
+
 class OpusValidator:
     def __init__(self, settings: Settings):
         self.s = settings
         self.model = settings.anthropic_model
 
     def critique(self, system: str, user: str) -> LLMResponse:
-        if self.s.mock_data or not self.s.anthropic_api_key:
+        if self.s.mock_data:
             return _mock_opus_response(system, user)
+        if not self.s.anthropic_api_key:
+            # Never fabricate a verdict: a missing key means no review happened.
+            raise ValidatorUnavailable("ANTHROPIC_API_KEY is empty; validator did not run")
 
         # Imported lazily so mock-mode users don't need anthropic installed at runtime.
         from anthropic import Anthropic
