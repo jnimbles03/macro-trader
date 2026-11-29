@@ -127,8 +127,13 @@ def vertical_spread_metrics(legs: list[TradeLeg]) -> PayoffResult:
     short_leg = next((l for l in legs if l.action == "SELL"), None)
     if long_leg is None or short_leg is None:
         raise ValueError("vertical must have one BUY and one SELL")
+    # Width only caps the loss for paired contracts; any unpaired leg is a
+    # ratio (or naked short), not a vertical.
+    if long_leg.quantity != short_leg.quantity:
+        raise ValueError("vertical legs must have equal quantity")
 
-    width = abs(long_leg.strike - short_leg.strike)
+    qty = long_leg.quantity
+    width = abs(long_leg.strike - short_leg.strike) * qty
     is_debit = nd > 0
 
     if is_debit:
@@ -139,17 +144,17 @@ def vertical_spread_metrics(legs: list[TradeLeg]) -> PayoffResult:
         max_loss = max(width - credit, 0.0)
         max_profit = credit
 
-    # breakeven
+    per_unit = nd / qty
     if long_leg.option_type == OptionType.CALL:
         if is_debit:                             # bull call spread
-            be = long_leg.strike + nd
+            be = long_leg.strike + per_unit
         else:                                    # bear/short call spread
-            be = short_leg.strike + (-nd)
+            be = short_leg.strike - per_unit
     else:
         if is_debit:                             # bear put spread
-            be = long_leg.strike - nd
+            be = long_leg.strike - per_unit
         else:                                    # bull/short put spread
-            be = short_leg.strike - (-nd)
+            be = short_leg.strike + per_unit
 
     return PayoffResult(max_profit=max_profit, max_loss=max_loss, breakeven=[be], net_debit=nd)
 

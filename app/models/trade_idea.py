@@ -142,6 +142,13 @@ class TradeIdea(BaseModel):
                 same_type_longs = [l for l in buys if l.option_type == s.option_type]
                 if not same_type_longs:
                     raise ValueError(f"naked short rejected: short {s.option_type.value} has no long protection")
+            for ot in {leg.option_type for leg in sells}:
+                short_qty = sum(leg.quantity for leg in sells if leg.option_type == ot)
+                long_qty = sum(leg.quantity for leg in buys if leg.option_type == ot)
+                if short_qty > long_qty:
+                    raise ValueError(
+                        f"naked short rejected: short {ot.value} quantity {short_qty} exceeds long {long_qty}"
+                    )
             if self.max_loss <= 0:
                 raise ValueError("max_loss must be positive (defined-risk)")
             if not (self.max_loss < 1e9):
