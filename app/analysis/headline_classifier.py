@@ -20,6 +20,7 @@ from app.models.headline import (
     HeadlineCluster,
     MacroChannel,
 )
+from app.models.source_tier import tier_for_name
 
 # ---------------------------------------------------------------------------
 # Channel keyword map
@@ -65,31 +66,9 @@ CHANNEL_KEYWORDS: dict[str, list[str]] = {
 # ---------------------------------------------------------------------------
 # Source -> tier
 # ---------------------------------------------------------------------------
-TIER_1 = {
-    "federal reserve", "fed", "fomc", "u.s. treasury", "treasury", "european council",
-    "ecb", "boe", "boj", "pboc", "bls", "bea", "eia", "imf", "world bank",
-    "reuters", "ap", "associated press", "european commission",
-}
-TIER_2 = {"financial times", "ft", "wsj", "wall street journal", "bloomberg", "nikkei", "politico"}
-TIER_3 = {"trade press", "sector", "cnbc", "marketwatch", "yahoo finance"}
-TIER_4 = {"reddit", "twitter", "x", "substack", "telegram", "discord"}
-
-
 def infer_tier(source: str) -> CredibilityTier:
-    s = source.lower().strip()
-    for k in TIER_1:
-        if k in s:
-            return CredibilityTier.TIER_1
-    for k in TIER_2:
-        if k in s:
-            return CredibilityTier.TIER_2
-    for k in TIER_3:
-        if k in s:
-            return CredibilityTier.TIER_3
-    for k in TIER_4:
-        if k in s:
-            return CredibilityTier.TIER_4
-    return CredibilityTier.TIER_3
+    """Tier for an exact publisher name; unknown names stay tier 3."""
+    return tier_for_name(source) or CredibilityTier.TIER_3
 
 
 _PRIORITY = (

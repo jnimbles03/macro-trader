@@ -14,6 +14,7 @@ import httpx
 
 from app.config import get_settings
 from app.models.headline import CredibilityTier
+from app.models.source_tier import tier_for_name, tier_for_url
 from app.storage.repository import upsert_headlines
 
 log = logging.getLogger(__name__)
@@ -67,13 +68,14 @@ def _fetch(key: str, since: datetime, until: datetime) -> list[dict]:
         try:
             ts = datetime.fromisoformat(art["publishedAt"].replace("Z", "+00:00"))
             src_name = (art.get("source") or {}).get("name", "NewsAPI")
-            tier = _tier_from_source_name(src_name)
+            art_url = art.get("url") or ""
+            tier = _tier_for_article(src_name, art_url)
             out.append({
                 "title": (art.get("title") or "")[:600],
                 "source": src_name,
                 "tier": tier,
                 "published_at": ts,
-                "url": art.get("url") or "",
+                "url": art_url,
                 "summary": art.get("description"),
             })
         except Exception:
@@ -81,14 +83,12 @@ def _fetch(key: str, since: datetime, until: datetime) -> list[dict]:
     return out
 
 
-def _tier_from_source_name(name: str) -> CredibilityTier:
-    n = (name or "").lower()
-    if any(s in n for s in ("federal reserve", "treasury", "bls", "bea", "eia",
-                             "reuters", "associated press", " ap ")):
-        return CredibilityTier.TIER_1
-    if any(s in n for s in ("financial times", "wall street journal", "bloomberg",
-                             "nikkei", "politico", "economist")):
-        return CredibilityTier.TIER_2
-    if any(s in n for s in ("reddit", "twitter", "x.com", "medium")):
+def _tier_for_article(name: str, url: str) -> CredibilityTier:
+    # `source.name` is publisher-supplied display text, so it can only lower
+    # trust. Tier 1/2 requires the article URL to sit on an allowlisted domain.
+    tier = tier_for_url(url)
+    if tier is not None:
+        return tier
+    if tier_for_name(name) == CredibilityTier.TIER_4:
         return CredibilityTier.TIER_4
     return CredibilityTier.TIER_3
