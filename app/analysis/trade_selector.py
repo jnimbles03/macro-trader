@@ -7,7 +7,9 @@ Pipeline:
 4. Run sizing.
 5. Pass to risk_engine.validate_trade().
 6. Pass *accepted* trades through Opus validator. Opus must "accept" or
-   "revise"; "reject" flips to NO TRADE with the validator's reason.
+   "revise"; "reject" flips to NO TRADE with the validator's reason. If the
+   validator cannot run (no API key), the trade carries no verdict and is
+   marked not reviewed — an accept is only ever recorded from a real response.
 
 Each slot independently can return NO TRADE.
 """
@@ -22,8 +24,8 @@ from app.analysis.option_pricing import black76
 from app.analysis.payoff_engine import metrics_for_structure
 from app.analysis.risk_engine import RiskRejection, validate_trade
 from app.analysis.sizing import size_spread, size_yolo
-from app.config import get_settings
-from app.data.llm_client import OpusValidator, parse_json_or_empty
+from app.config import Settings, get_settings
+from app.data.llm_client import OpusValidator, ValidatorUnavailable, parse_json_or_empty
 from app.models.headline import HeadlineCluster
 from app.models.macro_signal import RegimeAssessment, Regime
 from app.models.option_contract import OptionChain, OptionType
@@ -165,18 +167,40 @@ def _hydrate_trade(slot: str, candidate: dict, chain: OptionChain) -> TradeIdea:
     return trade
 
 
-def _validate_with_opus(trade: TradeIdea, clusters: list[HeadlineCluster]) -> ValidatorVerdict:
-    s = get_settings()
-    if s.mock_data or not s.anthropic_api_key:
-        return ValidatorVerdict(
-            decision="accept",
-            news_check="Headlines align with fixture corpus.",
-            trade_theory_check="Causal chain is internally consistent.",
-            risk_reward_check=f"Spread/YOLO math sane; rr_ratio={trade.rr_ratio:.2f}.",
-            option_strategy_check="Structure matches thesis (drift => spread; tail => YOLO).",
-            issues=[],
-            revisions_suggested=[],
-            confidence=0.78,
+@dataclass
+class _ValidatorOutcome:
+    verdict: ValidatorVerdict | None
+    model: str
+    status: str                      # "reviewed" | "mock" | "not_reviewed"
+
+
+VALIDATOR_NOT_RUN = "not run (ANTHROPIC_API_KEY empty)"
+
+
+def _validator_label(s: Settings) -> str:
+    if s.mock_data:
+        return "opus-mock"
+    if not s.anthropic_api_key:
+        return VALIDATOR_NOT_RUN
+    return s.anthropic_model
+
+
+def _validate_with_opus(trade: TradeIdea, clusters: list[HeadlineCluster],
+                        s: Settings) -> _ValidatorOutcome:
+    if s.mock_data:
+        return _ValidatorOutcome(
+            verdict=ValidatorVerdict(
+                decision="accept",
+                news_check="Headlines align with fixture corpus.",
+                trade_theory_check="Causal chain is internally consistent.",
+                risk_reward_check=f"Spread/YOLO math sane; rr_ratio={trade.rr_ratio:.2f}.",
+                option_strategy_check="Structure matches thesis (drift => spread; tail => YOLO).",
+                issues=[],
+                revisions_suggested=[],
+                confidence=0.78,
+            ),
+            model="opus-mock",
+            status="mock",
         )
     validator = OpusValidator(s)
     cluster_corpus = [
@@ -190,10 +214,14 @@ def _validate_with_opus(trade: TradeIdea, clusters: list[HeadlineCluster]) -> Va
         "trade": json.loads(trade.model_dump_json()),
         "headline_corpus": cluster_corpus,
     }, default=str)
-    resp = validator.critique(VALIDATOR_SYSTEM, user)
+    try:
+        resp = validator.critique(VALIDATOR_SYSTEM, user)
+    except ValidatorUnavailable as e:
+        log.warning("validator did not run for %s: %s", trade.name, e)
+        return _ValidatorOutcome(verdict=None, model=VALIDATOR_NOT_RUN, status="not_reviewed")
     parsed = parse_json_or_empty(resp.text)
     if not parsed:
-        return ValidatorVerdict(
+        verdict = ValidatorVerdict(
             decision="revise",
             news_check="validator response unparseable",
             trade_theory_check="",
@@ -202,7 +230,9 @@ def _validate_with_opus(trade: TradeIdea, clusters: list[HeadlineCluster]) -> Va
             issues=["validator returned non-JSON"],
             confidence=0.0,
         )
-    return ValidatorVerdict(**parsed)
+    else:
+        verdict = ValidatorVerdict(**parsed)
+    return _ValidatorOutcome(verdict=verdict, model=resp.model, status="reviewed")
 
 
 def select_trades(
@@ -234,7 +264,7 @@ def select_trades(
             executive_read=executive_read,
             regime_explanation=regime.explanation,
             model_primary=model_primary,
-            model_validator=s.anthropic_model if not s.mock_data else "opus-mock",
+            model_validator=_validator_label(s),
         )
 
     spread_result = SlotResult(trade=None, no_trade_reason=NoTradeReason.WEAK_SIGNAL,
@@ -270,14 +300,16 @@ def select_trades(
             continue
 
         # --- Opus validator ---
-        verdict = _validate_with_opus(trade, clusters)
+        outcome = _validate_with_opus(trade, clusters, s)
+        verdict = outcome.verdict
         trade = trade.model_copy(update={
             "validator_verdict": verdict,
             "model_primary": model_primary,
-            "validator_model": s.anthropic_model if not s.mock_data else "opus-mock",
+            "validator_model": outcome.model,
+            "validator_status": outcome.status,
         })
 
-        if verdict.decision == "reject":
+        if verdict is not None and verdict.decision == "reject":
             rejected.append({"name": trade.name, "reason": "validator_rejected", "detail": "; ".join(verdict.issues)})
             slot_target = spread_result if slot == "spread" else yolo_result
             slot_target.no_trade_reason = NoTradeReason.VALIDATOR_REJECTED
@@ -298,5 +330,5 @@ def select_trades(
         executive_read=executive_read,
         regime_explanation=regime.explanation,
         model_primary=model_primary,
-        model_validator=s.anthropic_model if not s.mock_data else "opus-mock",
+        model_validator=_validator_label(s),
     )

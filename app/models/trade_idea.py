@@ -118,6 +118,8 @@ class TradeIdea(BaseModel):
     model_primary: str = ""
     validator_model: str = ""
     validator_verdict: ValidatorVerdict | None = None
+    # "reviewed" only when validator_verdict came from a real validator response.
+    validator_status: Literal["reviewed", "mock", "not_reviewed"] = "not_reviewed"
 
     # === guards ===
     @model_validator(mode="after")
