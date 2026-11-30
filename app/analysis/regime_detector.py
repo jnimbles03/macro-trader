@@ -16,6 +16,8 @@ Design notes:
 
 from __future__ import annotations
 
+import math
+
 from app.models.headline import HeadlineCluster
 from app.models.macro_signal import MacroSignal, Regime, RegimeAssessment
 
@@ -77,6 +79,8 @@ def detect_regime(clusters: list[HeadlineCluster], signals: list[MacroSignal]) -
         )
 
     move = _signal(signals, "MOVE")
+    move_available = move is not None and math.isfinite(move.value)
+    rates_vol_elevated = move_available and move.value > 100
     vix = _signal(signals, "VIXCLS")
     t10y2y = _signal(signals, "T10Y2Y")
     dff = _signal(signals, "DFF")
@@ -89,7 +93,7 @@ def detect_regime(clusters: list[HeadlineCluster], signals: list[MacroSignal]) -
     if dominant_share < 0.30:
         regime = Regime.CONFLICTED
         explanation = "No bucket dominant; cross-cutting drivers."
-    elif dominant == "geo" and weights["geo"] > 0.4 and (move is None or move.value > 100):
+    elif dominant == "geo" and weights["geo"] > 0.4 and rates_vol_elevated:
         regime = Regime.GEOPOLITICAL_SHOCK
         explanation = "Geopolitical cluster dominant + elevated rates vol (MOVE)."
     elif dominant == "credit":
@@ -116,6 +120,11 @@ def detect_regime(clusters: list[HeadlineCluster], signals: list[MacroSignal]) -
     else:
         regime = Regime.CONFLICTED
         explanation = f"Dominant={dominant} but criteria not met for clean classification."
+
+    if dominant == "geo" and dominant_share >= 0.30 and weights["geo"] > 0.4 and not move_available:
+        explanation += (
+            " Rates volatility (MOVE) input unavailable; geopolitical shock not confirmed."
+        )
 
     # Confidence: blend of (a) overall macro weight and (b) how dominant the
     # winning bucket is. High weight + clear winner = high confidence.
