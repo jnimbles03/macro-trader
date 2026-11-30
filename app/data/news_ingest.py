@@ -20,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 
 from app.config import get_settings
 from app.data.cache import cache_key, cached_call
+from app.data.term_match import compile_terms, contains_term
 from app.models.headline import CredibilityTier, Headline
 from app.storage.repository import query_headlines
 
@@ -79,40 +80,56 @@ def _load_live(lookback_hours: int) -> list[Headline]:
 # Macro relevance gate. Tier 1/2 sources bypass — central banks, Treasury,
 # BLS/BEA/EIA, Reuters/AP wire, FT/WSJ/Bloomberg are macro by definition.
 # Tier 3/4 must contain at least one term from the macro vocabulary to survive.
+# Terms only count as whole tokens: "criticism", "Goldman", and "FedEx" do not
+# contain `ism`, `gold`, or `fed`.
 # ---------------------------------------------------------------------------
-_MACRO_KEYWORDS = (
+# Abbreviations and short tokens. These are common fragments of unrelated
+# words, so they match only as the exact token, never with a suffix.
+_MACRO_ABBREVIATIONS = (
+    "fed", "fomc", "qt", "qe",
+    "cpi", "ppi", "pce",
+    "ism", "pmi", "pmis", "gdp", "jolts",
+    "ecb", "boj", "ueda", "boe", "pboc", "yuan", "yen",
+    "h.8", "rrp", "tga", "btfp",
+    "opec", "wti", "lng", "gold", "vix", "dxy",
+)
+
+# Words and phrases. These may carry a plural `s`/`es` but still have to stand
+# as whole tokens.
+_MACRO_TERMS = (
     # rates / monetary
-    "fed", "fomc", "powell", "central bank", "interest rate", "rate cut", "rate hike",
-    "monetary policy", "qt", "qe", "dot plot", "rate decision", "fed funds",
+    "powell", "central bank", "interest rate", "rate cut", "rate hike",
+    "monetary policy", "dot plot", "rate decision", "fed funds",
     # inflation
-    "cpi", "ppi", "pce", "inflation", "disinflation", "deflation", "wage growth", "core inflation",
+    "inflation", "disinflation", "deflation", "wage growth", "core inflation",
     # treasury / fiscal
     "treasury", "refunding", "auction", "coupon", "bill issuance", "deficit", "debt ceiling",
     "fiscal", "budget",
     # labor / growth
-    "payroll", "unemployment", "jobless", "claims", "ism", "pmi", "gdp", "jolts", "nonfarm",
+    "payroll", "unemployment", "jobless", "claims", "nonfarm",
     "labor market", "jobs report",
     # cb / international
-    "ecb", "lagarde", "boj", "ueda", "boe", "bailey", "pboc", "yuan", "yen", "euro area", "eurozone",
+    "lagarde", "bailey", "euro area", "eurozone",
     # credit / banking
-    "credit spread", "high yield", "junk bond", "bank stress", "bank deposit", "h.8", "rrp", "tga",
-    "btfp", "regulator", "loan-to-deposit", "supervisory",
+    "credit spread", "high yield", "junk bond", "bank stress", "bank deposit",
+    "regulator", "loan-to-deposit", "supervisory",
     # commodities / vol
-    "opec", "crude", "wti", "brent", "natural gas", "lng", "gold", "silver", "copper",
-    "vix", "move index", "implied vol", "convexity",
+    "crude", "brent", "natural gas", "silver", "copper",
+    "move index", "implied vol", "convexity",
     # geopolitics with macro spillover
     "tariff", "sanctions", "export control", "houthi", "red sea", "ukraine", "taiwan", "russia oil",
     # markets / positioning
-    "yield", "curve", "dxy", "dollar index", "futures", "hedge fund", "positioning",
+    "yield", "curve", "dollar index", "futures", "hedge fund", "positioning",
     "options flow", "term premium", "real yield", "bond market", "stock market",
 )
+
+_MACRO_PATTERN = compile_terms(exact=_MACRO_ABBREVIATIONS, pluralizable=_MACRO_TERMS)
 
 
 def _passes_relevance(h: Headline) -> bool:
     if h.tier in (CredibilityTier.TIER_1, CredibilityTier.TIER_2):
         return True
-    text = f"{h.title} {h.summary or ''}".lower()
-    return any(kw in text for kw in _MACRO_KEYWORDS)
+    return contains_term(_MACRO_PATTERN, h.title, h.summary)
 
 
 # ---------------------------------------------------------------------------

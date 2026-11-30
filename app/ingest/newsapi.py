@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 
 from app.config import get_settings
+from app.data.term_match import compile_terms, contains_term
 from app.models.headline import CredibilityTier
 from app.storage.repository import upsert_headlines
 
@@ -81,13 +82,23 @@ def _fetch(key: str, since: datetime, until: datetime) -> list[dict]:
     return out
 
 
+# Tier 1/2 skip the macro relevance gate, so promotion needs a whole-token
+# match ("Beauty Weekly" is not BEA). Demotion to tier 4 can stay loose.
+_TIER_1_SOURCES = compile_terms(exact=(
+    "federal reserve", "treasury", "bls", "bea", "eia",
+    "reuters", "associated press", "ap",
+))
+_TIER_2_SOURCES = compile_terms(exact=(
+    "financial times", "wall street journal", "bloomberg",
+    "nikkei", "politico", "economist",
+))
+
+
 def _tier_from_source_name(name: str) -> CredibilityTier:
     n = (name or "").lower()
-    if any(s in n for s in ("federal reserve", "treasury", "bls", "bea", "eia",
-                             "reuters", "associated press", " ap ")):
+    if contains_term(_TIER_1_SOURCES, name):
         return CredibilityTier.TIER_1
-    if any(s in n for s in ("financial times", "wall street journal", "bloomberg",
-                             "nikkei", "politico", "economist")):
+    if contains_term(_TIER_2_SOURCES, name):
         return CredibilityTier.TIER_2
     if any(s in n for s in ("reddit", "twitter", "x.com", "medium")):
         return CredibilityTier.TIER_4

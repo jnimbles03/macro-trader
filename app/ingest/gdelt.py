@@ -124,9 +124,14 @@ _TIER_2_DOMAINS = {"ft.com", "wsj.com", "bloomberg.com", "nikkei.com", "politico
 
 
 def _tier_from_domain(domain: str) -> CredibilityTier:
-    d = (domain or "").lower()
-    if any(d.endswith(t) for t in _TIER_1_DOMAINS):
+    d = (domain or "").lower().strip().rstrip(".")
+    if any(_is_domain_or_subdomain(d, t) for t in _TIER_1_DOMAINS):
         return CredibilityTier.TIER_1
-    if any(d.endswith(t) for t in _TIER_2_DOMAINS):
+    if any(_is_domain_or_subdomain(d, t) for t in _TIER_2_DOMAINS):
         return CredibilityTier.TIER_2
     return CredibilityTier.TIER_3
+
+
+def _is_domain_or_subdomain(domain: str, parent: str) -> bool:
+    # A bare suffix check would rank microsoft.com as ft.com.
+    return domain == parent or domain.endswith("." + parent)
