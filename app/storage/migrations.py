@@ -126,6 +126,11 @@ CREATE TABLE IF NOT EXISTS ingest_runs (
     error_message TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_ingest_vendor ON ingest_runs(vendor, started_at DESC);
+
+CREATE TABLE IF NOT EXISTS schema_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 """
 
 
@@ -143,3 +148,32 @@ def init_schema() -> None:
             if not stmt:
                 continue
             conn.execute(text(stmt))
+        _reclassify_headlines(conn)
+
+
+def _reclassify_headlines(conn) -> None:
+    """Re-derive stored headline channels when the classifier has changed.
+
+    Ingest stores the channel once and never rewrites it, so rows labelled by
+    an older classifier would otherwise keep feeding clusters and prompts.
+    """
+    from app.analysis.headline_classifier import CLASSIFIER_VERSION, classify_channel
+
+    stored = conn.execute(
+        text("SELECT value FROM schema_meta WHERE key = 'headline_classifier_version'")
+    ).scalar()
+    if stored == CLASSIFIER_VERSION:
+        return
+    rows = conn.execute(text("SELECT id, title, summary, category FROM headlines")).fetchall()
+    for row_id, title, summary, category in rows:
+        channel = classify_channel(title or "", summary)
+        if channel != category:
+            conn.execute(
+                text("UPDATE headlines SET category = :category WHERE id = :id"),
+                {"category": channel, "id": row_id},
+            )
+    conn.execute(
+        text("INSERT OR REPLACE INTO schema_meta (key, value) "
+             "VALUES ('headline_classifier_version', :version)"),
+        {"version": CLASSIFIER_VERSION},
+    )
