@@ -24,9 +24,13 @@ from app.models.headline import (
 # ---------------------------------------------------------------------------
 # Channel keyword map
 # ---------------------------------------------------------------------------
+# Bump whenever classify_channel can return a different channel for the same
+# text; init_schema then reclassifies headlines already in the warehouse.
+CLASSIFIER_VERSION = "2"
+
 CHANNEL_KEYWORDS: dict[str, list[str]] = {
     "monetary_policy": [
-        "fomc", "fed ", "federal reserve", "rate cut", "rate hike", "qt", "qe", "dot plot",
+        "fomc", "fed", "federal reserve", "rate cut", "rate hike", "qt", "qe", "dot plot",
         "rate decision", "monetary policy", "interest rate", "fed funds",
     ],
     "fiscal": ["deficit", "budget", "spending bill", "appropriations", "stimulus", "debt ceiling"],
@@ -45,18 +49,18 @@ CHANNEL_KEYWORDS: dict[str, list[str]] = {
     ],
     "credit_stress": [
         "spreads widen", "default", "downgrade", "credit spread", "high yield", "junk bond",
-        "investment grade", "loan loss", "cre ", "commercial real estate",
+        "investment grade", "loan loss", "cre", "commercial real estate",
     ],
-    "banking_liquidity": ["bank deposit", "h.8", "bank stress", "liquidity", "rrp", "tga", "btfp", "repo "],
+    "banking_liquidity": ["bank deposit", "h.8", "bank stress", "liquidity", "rrp", "tga", "btfp", "repo"],
     "geopolitical_risk": ["war", "missile", "strike", "attack", "houthi", "red sea", "ukraine", "taiwan"],
     "energy_commodities": [
         "opec", "crude", "oil price", "natural gas", "lng", "gold price", "copper", "wti", "brent",
         "petroleum", "gasoline",
     ],
-    "china": ["china ", "pboc", "yuan", "cny", "shanghai", "evergrande", "chinese economy"],
+    "china": ["china", "pboc", "yuan", "cny", "shanghai", "evergrande", "chinese economy"],
     "europe": ["ecb", "euro area", "eurozone", "bundesbank", "european central bank"],
     "japan": ["boj", "bank of japan", "yen", "jpy", "tokyo"],
-    "elections_regulation": ["election", "regulation", "antitrust", "doj ", "ftc "],
+    "elections_regulation": ["election", "regulation", "antitrust", "doj", "ftc"],
     "tariffs_sanctions": ["tariff", "sanctions", "export control", "blacklist"],
     "market_plumbing_volatility": ["vix", "move index", "implied vol", "skew", "convexity", "gamma exposure"],
     "positioning": ["net length", "cot report", "hedge fund", "speculator", "positioning extreme"],
@@ -92,23 +96,53 @@ def infer_tier(source: str) -> CredibilityTier:
     return CredibilityTier.TIER_3
 
 
+# geopolitical_risk is the least specific channel, so any macro channel with an
+# equal score wins the tie.
 _PRIORITY = (
-    "geopolitical_risk", "tariffs_sanctions",
+    "tariffs_sanctions",
     "china", "europe", "japan",
     "monetary_policy", "treasury_issuance", "central_bank_communication",
     "credit_stress", "banking_liquidity",
     "inflation", "labor_growth",
     "energy_commodities", "fiscal", "elections_regulation",
-    "market_plumbing_volatility", "positioning", "other",
+    "market_plumbing_volatility", "positioning",
+    "geopolitical_risk", "other",
 )
+
+# Keywords match whole words only, so "war" never scores inside "warning",
+# "forward" or "toward". Short tokens accept only a plural "s"; longer ones
+# also accept common inflections ("tariffs", "downgraded", "inflationary").
+_SHORT_KEYWORD_LEN = 4
+_SHORT_SUFFIX = r"s?"
+_LONG_SUFFIX = r"(?:s|es|d|ed|ing|ary)?"
+
+
+def _keyword_pattern(kw: str) -> re.Pattern[str]:
+    words = kw.split()
+    body = r"\s+".join(re.escape(w) for w in words)
+    suffix = _SHORT_SUFFIX if len(words[-1]) < _SHORT_KEYWORD_LEN else _LONG_SUFFIX
+    return re.compile(rf"(?<!\w){body}{suffix}(?!\w)")
+
+
+_CHANNEL_PATTERNS: dict[str, list[re.Pattern[str]]] = {
+    ch: [_keyword_pattern(kw) for kw in kws] for ch, kws in CHANNEL_KEYWORDS.items()
+}
+
+
+def _match_text(title: str, summary: str | None) -> str:
+    # Drop invisible format characters (soft hyphen, zero-width joiners) so
+    # "war\u00adning" cannot render as "warning" yet match as "war".
+    text = unicodedata.normalize("NFKC", f"{title} {summary or ''}")
+    text = "".join(c for c in text if unicodedata.category(c) != "Cf")
+    return text.casefold()
 
 
 def classify_channel(title: str, summary: str | None = None) -> MacroChannel:
-    text = f"{title} {summary or ''}".lower()
+    text = _match_text(title, summary)
     scores: dict[str, int] = defaultdict(int)
-    for ch, kws in CHANNEL_KEYWORDS.items():
-        for kw in kws:
-            if kw in text:
+    for ch, patterns in _CHANNEL_PATTERNS.items():
+        for pattern in patterns:
+            if pattern.search(text):
                 scores[ch] += 1
     if not scores:
         return "other"
