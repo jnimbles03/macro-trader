@@ -95,8 +95,9 @@ def detect_regime(clusters: list[HeadlineCluster], signals: list[MacroSignal]) -
     elif dominant == "credit":
         regime = Regime.CREDIT_STRESS
         explanation = "Credit/banking liquidity cluster elevated."
-    elif dominant == "inflation" or (weights["inflation"] >= 0.30 and weights["policy"] >= 0.30):
-        # Inflation alone OR inflation + hawkish-policy combo = inflation scare
+    elif dominant == "inflation":
+        # Policy weight only colors the explanation; it must never pull the
+        # label to inflation when another bucket carries the largest share.
         regime = Regime.INFLATION_SCARE
         explanation = "Inflation/energy cluster dominant; hawkish policy backdrop." \
             if weights["policy"] >= 0.30 else "Inflation/energy pressures dominant."
