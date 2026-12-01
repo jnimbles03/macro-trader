@@ -5,8 +5,10 @@ Returns either the (annotated) TradeIdea or a NoTradeReason.
 
 from __future__ import annotations
 
+import math
 from datetime import date
 
+from app.analysis.payoff_engine import metrics_for_structure
 from app.config import SUPPORTED_ROOTS, get_settings
 from app.models.option_contract import OptionChain, OptionContract
 from app.models.trade_idea import (
@@ -15,6 +17,8 @@ from app.models.trade_idea import (
     TradeIdea,
     TradeKind,
     TradeLeg,
+    naked_short_error,
+    vertical_shape_error,
 )
 
 
@@ -67,16 +71,31 @@ def _check_chain(chain: OptionChain | None) -> None:
         raise RiskRejection(NoTradeReason.MISSING_CHAIN_DATA, "chain has no contracts")
 
 
-def _check_legs_no_naked_short(legs: list[TradeLeg]) -> None:
-    buys = [l for l in legs if l.action == "BUY"]
-    sells = [l for l in legs if l.action == "SELL"]
-    if sells and not buys:
-        raise RiskRejection(NoTradeReason.NAKED_SHORT_REJECTED, "all-short structure rejected")
-    for s in sells:
-        same_type_longs = [l for l in buys if l.option_type == s.option_type]
-        if not same_type_longs:
-            raise RiskRejection(NoTradeReason.NAKED_SHORT_REJECTED,
-                                f"short {s.option_type.value} has no offsetting long protection")
+def _check_legs_no_naked_short(legs: list[TradeLeg], structure: SpreadStructure) -> None:
+    err = naked_short_error(legs) or vertical_shape_error(structure, legs)
+    if err:
+        raise RiskRejection(NoTradeReason.NAKED_SHORT_REJECTED, err)
+
+
+def _check_payoff_matches_legs(trade: TradeIdea, multiplier: float, min_rr: float) -> None:
+    """Recompute risk from the legs being validated rather than trusting stored figures."""
+    try:
+        metrics = metrics_for_structure(trade.structure, trade.legs)
+    except ValueError as e:
+        raise RiskRejection(NoTradeReason.NO_CLEAN_EXPRESSION, str(e)) from e
+    if not math.isfinite(metrics.max_loss):
+        raise RiskRejection(NoTradeReason.UNCAPPED_RISK, "legs have unbounded loss")
+    max_loss = metrics.max_loss * multiplier
+    if max_loss <= 0:
+        raise RiskRejection(NoTradeReason.UNCAPPED_RISK, "legs max_loss must be positive")
+    if max_loss > trade.max_loss * (1 + 1e-6) + 1e-6:
+        raise RiskRejection(NoTradeReason.UNCAPPED_RISK,
+                            f"stated max_loss {trade.max_loss:.2f} understates legs' {max_loss:.2f}")
+    max_profit = metrics.max_profit * multiplier if math.isfinite(metrics.max_profit) else 1e9
+    rr = max_profit / max_loss
+    if rr < min_rr - 1e-9:
+        raise RiskRejection(NoTradeReason.RR_BELOW_FLOOR,
+                            f"legs' rr_ratio {rr:.2f} < {min_rr}")
 
 
 def _check_0dte(expiration: date) -> None:
@@ -108,7 +127,7 @@ def validate_trade(trade: TradeIdea, chain: OptionChain | None) -> TradeIdea:
         leg_contracts.append(c)
 
     _check_liquidity(leg_contracts, trade.root)
-    _check_legs_no_naked_short(trade.legs)
+    _check_legs_no_naked_short(trade.legs, trade.structure)
     _check_0dte(trade.expiration)
 
     if trade.kind == TradeKind.DEFINED_RISK_SPREAD:
@@ -120,6 +139,7 @@ def validate_trade(trade: TradeIdea, chain: OptionChain | None) -> TradeIdea:
                                 "single_long not allowed in defined-risk slot")
         if trade.max_loss <= 0 or not (trade.max_loss < 1e9):
             raise RiskRejection(NoTradeReason.UNCAPPED_RISK, "max_loss must be finite & positive")
+        _check_payoff_matches_legs(trade, chain.multiplier, s.min_spread_rr)
 
     if trade.kind == TradeKind.YOLO_LONG:
         if trade.structure != SpreadStructure.SINGLE_LONG:
