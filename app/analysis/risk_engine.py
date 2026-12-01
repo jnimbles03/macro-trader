@@ -100,11 +100,19 @@ def validate_trade(trade: TradeIdea, chain: OptionChain | None) -> TradeIdea:
     # tie legs back to chain contracts to verify liquidity
     leg_contracts: list[OptionContract] = []
     assert chain is not None
+    if trade.expiration != chain.expiration:
+        raise RiskRejection(NoTradeReason.MISSING_CHAIN_DATA,
+                            f"trade expiration {trade.expiration} != chain expiration "
+                            f"{chain.expiration}")
     for leg in trade.legs:
         c = chain.find(leg.strike, leg.option_type)
         if c is None:
             raise RiskRejection(NoTradeReason.MISSING_CHAIN_DATA,
                                 f"strike {leg.strike}{leg.option_type.value} not in chain")
+        if c.expiration != leg.expiration:
+            raise RiskRejection(NoTradeReason.MISSING_CHAIN_DATA,
+                                f"strike {leg.strike}{leg.option_type.value} quoted for "
+                                f"{c.expiration}, leg is {leg.expiration}")
         leg_contracts.append(c)
 
     _check_liquidity(leg_contracts, trade.root)

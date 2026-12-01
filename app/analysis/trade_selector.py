@@ -24,6 +24,7 @@ from app.analysis.risk_engine import RiskRejection, validate_trade
 from app.analysis.sizing import size_spread, size_yolo
 from app.config import get_settings
 from app.data.llm_client import OpusValidator, parse_json_or_empty
+from app.data.option_chain import requested_expiration
 from app.models.headline import HeadlineCluster
 from app.models.macro_signal import RegimeAssessment, Regime
 from app.models.option_contract import OptionChain, OptionType
@@ -94,7 +95,19 @@ Be rigorous. If anything is wrong, say so. If the trade is sound, say "accept".
 
 
 def _hydrate_trade(slot: str, candidate: dict, chain: OptionChain) -> TradeIdea:
-    """Turn Grok's candidate into a TradeIdea using real chain data."""
+    """Turn Grok's candidate into a TradeIdea using real chain data.
+
+    The chain must be for exactly the expiration the candidate's thesis was
+    written for; quotes from another contract month are never substituted.
+    """
+    expiration = requested_expiration(candidate)
+    if expiration is None:
+        raise RiskRejection(NoTradeReason.MISSING_CHAIN_DATA,
+                            f"candidate has no valid expiration ({candidate.get('expiration')!r})")
+    if chain.expiration != expiration:
+        raise RiskRejection(NoTradeReason.MISSING_CHAIN_DATA,
+                            f"no {chain.root} chain for {expiration.isoformat()} "
+                            f"(loaded chain is {chain.expiration.isoformat()})")
     legs_in = candidate["legs"]
     hydrated_legs: list[TradeLeg] = []
     for leg in legs_in:
@@ -103,6 +116,10 @@ def _hydrate_trade(slot: str, candidate: dict, chain: OptionChain) -> TradeIdea:
         if contract is None:
             raise RiskRejection(NoTradeReason.MISSING_CHAIN_DATA,
                                 f"strike {leg['strike']}{leg['option_type']} not in chain")
+        if contract.expiration != expiration:
+            raise RiskRejection(NoTradeReason.MISSING_CHAIN_DATA,
+                                f"strike {leg['strike']}{leg['option_type']} quoted for "
+                                f"{contract.expiration.isoformat()}, not {expiration.isoformat()}")
         # use chain mid for premium so we don't carry a fabricated price
         premium = round(contract.mid, 6)
         hydrated_legs.append(TradeLeg(
@@ -110,7 +127,7 @@ def _hydrate_trade(slot: str, candidate: dict, chain: OptionChain) -> TradeIdea:
             quantity=int(leg.get("quantity", 1)),
             option_type=ot,
             strike=contract.strike,
-            expiration=contract.expiration,
+            expiration=expiration,
             premium=premium,
             iv=contract.iv,
             delta=contract.delta,
@@ -140,7 +157,7 @@ def _hydrate_trade(slot: str, candidate: dict, chain: OptionChain) -> TradeIdea:
         underlying_symbol=chain.underlying_symbol,
         direction=candidate.get("direction", "neutral"),
         structure=structure,
-        expiration=chain.expiration,
+        expiration=expiration,
         legs=hydrated_legs,
         entry_debit_credit=metrics.net_debit,
         max_loss=max_loss_dollars,
