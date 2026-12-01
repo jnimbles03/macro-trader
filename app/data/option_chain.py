@@ -22,9 +22,28 @@ from app.storage.repository import latest_chain
 log = logging.getLogger(__name__)
 
 
+def requested_expiration(candidate: dict) -> date | None:
+    """The expiration a candidate trade was written for, or None if absent/invalid."""
+    raw = candidate.get("expiration")
+    if isinstance(raw, date):
+        return raw
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        return date.fromisoformat(raw)
+    except ValueError:
+        return None
+
+
 def fetch_chains_for_candidates(candidates: list[dict], *, fresh: bool = False,
                                  live: bool = False) -> dict[str, OptionChain]:
-    """Return {root: OptionChain} for every distinct root in the candidate list."""
+    """Return {root: OptionChain} for every distinct root in the candidate list.
+
+    Each returned chain's expiration is exactly the earliest expiration a
+    candidate for that root requested. A root whose requested expiration has
+    no chain is omitted (the selector turns that into NO TRADE); a chain for
+    a different contract month is never substituted.
+    """
     s = get_settings()
     by_root: dict[str, list[dict]] = {}
     for c in candidates:
@@ -35,61 +54,59 @@ def fetch_chains_for_candidates(candidates: list[dict], *, fresh: bool = False,
 
     out: dict[str, OptionChain] = {}
     for root, cands in by_root.items():
-        key = cache_key("chain", root, "live" if live else "warehouse",
+        expirations = sorted({e for e in (requested_expiration(c) for c in cands) if e})
+        if not expirations:
+            log.info("[%s] no valid expiration on any candidate; skipping chain load", root)
+            continue
+        expiration = expirations[0]
+        wanted = [c for c in cands if requested_expiration(c) == expiration]
+        key = cache_key("chain", root, expiration.isoformat(),
+                        "live" if live else "warehouse",
                         "mock" if s.mock_data else "real")
         chain = cached_call(
             key,
             ttl_seconds=s.cache_chain_min * 60,
             fresh=fresh,
-            loader=lambda r=root, cs=cands: _load_chain(r, cs, live=live),
+            loader=lambda r=root, e=expiration, cs=wanted: _load_chain(r, e, cs, live=live),
         )
-        if chain is not None:
+        if chain is not None and chain.expiration == expiration:
             out[root] = chain
     return out
 
 
-def _load_chain(root: str, candidates: list[dict], *, live: bool) -> OptionChain | None:
+def _load_chain(root: str, expiration: date, candidates: list[dict], *,
+                live: bool) -> OptionChain | None:
     s = get_settings()
+    chain: OptionChain | None = None
     if s.mock_data:
-        return _load_fixture_chain(root)
+        chain = _load_fixture_chain(root)
+    else:
+        if live:
+            chain = _live_snapshot(root, expiration, candidates)
+            # Fall through to warehouse if live failed.
+        if chain is None:
+            chain = latest_chain(root, expiration)
 
-    if live:
-        chain = _live_snapshot(root, candidates)
-        if chain is not None:
-            return chain
-        # Fall through to warehouse if live failed.
-
-    expirations = sorted({c["expiration"] for c in candidates if c.get("expiration")})
-    expiration_d = date.fromisoformat(expirations[0]) if expirations else None
-
-    # Try exact-expiration match first; fall back to any expiration for this
-    # root so a slightly-mismatched expiry from the LLM doesn't kill the trade.
-    chain = latest_chain(root, expiration_d)
-    if chain is None and expiration_d is not None:
-        chain = latest_chain(root, None)
-        if chain is not None:
-            log.info("[%s] no chain for requested expiration %s; falling back to "
-                     "latest available (%s)", root, expiration_d, chain.expiration)
+    if chain is not None and chain.expiration != expiration:
+        log.info("[%s] no chain for requested expiration %s (have %s); NO TRADE",
+                 root, expiration, chain.expiration)
+        return None
     return chain
 
 
-def _live_snapshot(root: str, candidates: list[dict]) -> OptionChain | None:
+def _live_snapshot(root: str, expiration: date,
+                   candidates: list[dict]) -> OptionChain | None:
     """Trigger an IBKR ingest for this root's expiration + needed strikes,
     then return the freshly-written warehouse row."""
     from app.ingest import ibkr_chain
     from app.ingest.runner import run_one
 
-    expirations = sorted({c["expiration"] for c in candidates if c.get("expiration")})
-    if not expirations:
-        log.warning("no expiration in candidates for %s", root)
-        return None
-    expiration = expirations[0]
     strikes = sorted({float(leg["strike"])
                       for c in candidates
                       for leg in c.get("legs", []) if leg.get("strike") is not None})
-    run_one(f"ibkr:{root}", ibkr_chain.ingest, root=root, expiration=expiration,
+    run_one(f"ibkr:{root}", ibkr_chain.ingest, root=root, expiration=expiration.isoformat(),
             strikes=strikes if strikes else None)
-    return latest_chain(root, date.fromisoformat(expiration))
+    return latest_chain(root, expiration)
 
 
 def _load_fixture_chain(root: str) -> OptionChain | None:
