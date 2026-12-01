@@ -28,6 +28,16 @@ class SpreadStructure(str, Enum):
     SINGLE_LONG = "single_long"
 
 
+VERTICAL_STRUCTURES = frozenset({
+    SpreadStructure.BULL_CALL_SPREAD,
+    SpreadStructure.BEAR_PUT_SPREAD,
+    SpreadStructure.PUT_DEBIT_SPREAD,
+    SpreadStructure.CALL_DEBIT_SPREAD,
+    SpreadStructure.CALL_CREDIT_SPREAD,
+    SpreadStructure.PUT_CREDIT_SPREAD,
+})
+
+
 class TradeLeg(BaseModel):
     model_config = ConfigDict(frozen=True)
     action: Literal["BUY", "SELL"]
@@ -41,6 +51,44 @@ class TradeLeg(BaseModel):
     gamma: float
     theta: float
     vega: float
+
+
+def naked_short_error(legs: list[TradeLeg]) -> str | None:
+    """Return why the shorts in ``legs`` are not fully covered, or None if they are.
+
+    A short is covered only by long quantity of the same option type that is
+    still open when the short is: for every short expiration E, the long
+    contracts expiring on or after E must number at least the short contracts
+    expiring on or after E.
+    """
+    buys = [leg for leg in legs if leg.action == "BUY"]
+    sells = [leg for leg in legs if leg.action == "SELL"]
+    if sells and not buys:
+        return "naked short rejected: short legs require offsetting long protection"
+    for option_type in {s.option_type for s in sells}:
+        same_type = [leg for leg in legs if leg.option_type == option_type]
+        for exp in sorted({leg.expiration for leg in same_type if leg.action == "SELL"}):
+            open_legs = [leg for leg in same_type if leg.expiration >= exp]
+            short_qty = sum(leg.quantity for leg in open_legs if leg.action == "SELL")
+            long_qty = sum(leg.quantity for leg in open_legs if leg.action == "BUY")
+            if long_qty < short_qty:
+                return (f"naked short rejected: short {option_type.value} quantity {short_qty} "
+                        f"exceeds long protection quantity {long_qty} through {exp.isoformat()}")
+    return None
+
+
+def vertical_shape_error(structure: SpreadStructure, legs: list[TradeLeg]) -> str | None:
+    """Return why ``legs`` are not a one-for-one vertical, or None if they are (or not a vertical)."""
+    if structure not in VERTICAL_STRUCTURES:
+        return None
+    if len(legs) != 2 or {leg.action for leg in legs} != {"BUY", "SELL"}:
+        return f"{structure.value} must be exactly one BUY leg and one SELL leg"
+    if legs[0].option_type != legs[1].option_type or legs[0].expiration != legs[1].expiration:
+        return f"{structure.value} legs must share option_type and expiration"
+    if legs[0].quantity != legs[1].quantity:
+        return (f"{structure.value} legs must have equal quantity "
+                f"(got {legs[0].quantity} and {legs[1].quantity}); unequal size is a ratio")
+    return None
 
 
 class NoTradeReason(str, Enum):
@@ -131,17 +179,11 @@ class TradeIdea(BaseModel):
             if self.why_probably_dumb is None or not self.why_probably_dumb.strip():
                 raise ValueError("YOLO must include 'why this is probably dumb'")
         else:
-            # Defined-risk: every short leg must be paired with a long leg of the same type
-            # (no naked shorts permitted) and max_loss must be finite.
-            buys = [l for l in self.legs if l.action == "BUY"]
-            sells = [l for l in self.legs if l.action == "SELL"]
-            if sells and not buys:
-                raise ValueError("naked short rejected: short legs require offsetting long protection")
-            for s in sells:
-                # Must have at least one long leg of the same option_type providing cap.
-                same_type_longs = [l for l in buys if l.option_type == s.option_type]
-                if not same_type_longs:
-                    raise ValueError(f"naked short rejected: short {s.option_type.value} has no long protection")
+            # Defined-risk: every short contract must be covered by long quantity of the
+            # same type (no naked shorts permitted) and max_loss must be finite.
+            err = naked_short_error(self.legs) or vertical_shape_error(self.structure, self.legs)
+            if err:
+                raise ValueError(err)
             if self.max_loss <= 0:
                 raise ValueError("max_loss must be positive (defined-risk)")
             if not (self.max_loss < 1e9):

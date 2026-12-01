@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 from app.analysis.option_pricing import black76
 from app.models.option_contract import OptionType
-from app.models.trade_idea import SpreadStructure, TradeLeg
+from app.models.trade_idea import VERTICAL_STRUCTURES, SpreadStructure, TradeLeg
 
 EPS = 1e-9
 
@@ -127,8 +127,13 @@ def vertical_spread_metrics(legs: list[TradeLeg]) -> PayoffResult:
     short_leg = next((l for l in legs if l.action == "SELL"), None)
     if long_leg is None or short_leg is None:
         raise ValueError("vertical must have one BUY and one SELL")
+    if long_leg.quantity != short_leg.quantity:
+        # The closed-form width/debit formula only holds one-for-one; price the
+        # imbalance exactly so an over-short call tail stays unbounded.
+        return ratio_spread_metrics(legs)
 
-    width = abs(long_leg.strike - short_leg.strike)
+    qty = long_leg.quantity
+    width = abs(long_leg.strike - short_leg.strike) * qty
     is_debit = nd > 0
 
     if is_debit:
@@ -140,16 +145,17 @@ def vertical_spread_metrics(legs: list[TradeLeg]) -> PayoffResult:
         max_profit = credit
 
     # breakeven
+    per_unit = nd / qty
     if long_leg.option_type == OptionType.CALL:
         if is_debit:                             # bull call spread
-            be = long_leg.strike + nd
+            be = long_leg.strike + per_unit
         else:                                    # bear/short call spread
-            be = short_leg.strike + (-nd)
+            be = short_leg.strike + (-per_unit)
     else:
         if is_debit:                             # bear put spread
-            be = long_leg.strike - nd
+            be = long_leg.strike - per_unit
         else:                                    # bull/short put spread
-            be = short_leg.strike - (-nd)
+            be = short_leg.strike - (-per_unit)
 
     return PayoffResult(max_profit=max_profit, max_loss=max_loss, breakeven=[be], net_debit=nd)
 
@@ -345,14 +351,7 @@ def calendar_spread_metrics(legs: list[TradeLeg], *, risk_free_rate: float = 0.0
 def metrics_for_structure(structure: SpreadStructure, legs: list[TradeLeg]) -> PayoffResult:
     if structure == SpreadStructure.SINGLE_LONG:
         return single_long_metrics(legs[0])
-    if structure in {
-        SpreadStructure.BULL_CALL_SPREAD,
-        SpreadStructure.BEAR_PUT_SPREAD,
-        SpreadStructure.PUT_DEBIT_SPREAD,
-        SpreadStructure.CALL_DEBIT_SPREAD,
-        SpreadStructure.CALL_CREDIT_SPREAD,
-        SpreadStructure.PUT_CREDIT_SPREAD,
-    }:
+    if structure in VERTICAL_STRUCTURES:
         return vertical_spread_metrics(legs)
     if structure == SpreadStructure.RATIO:
         return ratio_spread_metrics(legs)
