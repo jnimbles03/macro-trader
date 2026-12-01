@@ -8,6 +8,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
 
+from app.models.text import one_line
+
 
 class CredibilityTier(str, Enum):
     TIER_1 = "tier_1"  # 0.90–1.00 — central banks, Treasury, BLS/BEA/EIA, IMF, Reuters/AP wire
@@ -66,10 +68,17 @@ class Headline(BaseModel):
     @field_validator("title", "source")
     @classmethod
     def _non_empty(cls, v: str) -> str:
-        v = v.strip()
+        v = one_line(v)
         if not v:
             raise ValueError("must be non-empty")
         return v
+
+    @field_validator("summary")
+    @classmethod
+    def _single_line_summary(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        return one_line(v) or None
 
 
 class HeadlineCluster(BaseModel):
@@ -86,6 +95,11 @@ class HeadlineCluster(BaseModel):
     vol_potential: float = 0.0
     summary: str = ""
     countries: list[str] = Field(default_factory=list)
+
+    @field_validator("name", "summary")
+    @classmethod
+    def _single_line(cls, v: str) -> str:
+        return one_line(v)
 
     @property
     def best_tier(self) -> CredibilityTier:

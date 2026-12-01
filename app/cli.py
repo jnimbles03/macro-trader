@@ -12,6 +12,7 @@ from typing import Optional
 import typer
 from rich.console import Console
 from rich.markdown import Markdown
+from rich.markup import escape
 from rich.table import Table
 
 from app.config import SUPPORTED_ROOTS, get_settings
@@ -124,7 +125,7 @@ def headlines(lookback: str = typer.Option("24h", help="Lookback window")):
     table.add_column("source")
     table.add_column("title", overflow="fold")
     for h in raw[:80]:
-        table.add_row(h.published_at.strftime("%Y-%m-%d %H:%M"), h.tier.value, h.source, h.title)
+        table.add_row(h.published_at.strftime("%Y-%m-%d %H:%M"), h.tier.value, escape(h.source), escape(h.title))
     console.print(table)
 
 
